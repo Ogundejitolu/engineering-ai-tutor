@@ -13,12 +13,12 @@
 | Browser e2e (real FastAPI + production Next build + Chromium, iPhone/iPad viewports) | 15/15 |
 | `tsc --noEmit`, `next build` | pass |
 | `npm audit --omit=dev` | 0 vulnerabilities (katex/postcss pinned via overrides) |
+| GitHub Actions CI on commit db9155f (backend, frontend, e2e jobs) | all 3 green |
 
 E2E covers: login/logout, cookie flags, no secret in client assets, 9 modes from backend, streaming with table/code/LaTeX, math tool trace, error + Retry, Stop (backend discards turn), history reload, rename/delete, path traversal, backend outage, no horizontal overflow on iPhone.
 
 ## NOT verified / limitations
 - **No live Claude call yet** (no API key). All AI behaviour in tests uses a scripted test double or a fake SDK client; the Anthropic streaming + tool-use path is unproven against the real API.
-- GitHub Actions CI (backend, frontend, e2e jobs) not yet confirmed green on GitHub.
 - Interim auth: one owner password + signed cookie; Next proxy holds a shared bearer token. SQLite storage. Not the final Supabase/RLS design.
 - Login rate limit and API rate limit are in-memory (single instance only).
 - Secure cookie means local `next start` over plain http works in Chromium but may not in Safari; use `npm run dev` locally.
