@@ -41,14 +41,27 @@ class AnthropicProvider(Provider):
                 kwargs["tool_choice"] = {"type": "none"}
         return kwargs
 
+    @staticmethod
+    def _error_code(e: Exception) -> str:
+        body = getattr(e, "body", None)
+        try:
+            return str(body["error"]["details"]["error_code"])
+        except (TypeError, KeyError):
+            return ""
+
     def _map_error(self, e: Exception) -> Exception:
+        """Maps SDK errors to provider-neutral ones. Spend limits and exhausted credit are NOT retryable rate limits."""
         sdk = self._sdk
+        msg = str(e).lower()
+        spend = ("credit balance" in msg) or ("reached your specified" in msg and "usage limits" in msg)
         if isinstance(e, sdk.AuthenticationError):
             return ProviderAuthError(str(e))
         if isinstance(e, sdk.RateLimitError):
+            if self._error_code(e) == "enforced_spend_limit_reached" or "monthly api usage threshold" in msg:
+                return ProviderQuotaExhausted(str(e))
             return ProviderRateLimited(str(e))
         if isinstance(e, sdk.BadRequestError):
-            return ProviderQuotaExhausted(str(e)) if "credit balance" in str(e).lower() else ProviderError(str(e))
+            return ProviderQuotaExhausted(str(e)) if spend else ProviderError(str(e))
         if isinstance(e, (sdk.APIConnectionError, sdk.APITimeoutError)):
             return ProviderUnavailable(str(e))
         if isinstance(e, sdk.APIStatusError):

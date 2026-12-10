@@ -26,7 +26,7 @@ class ProviderRateLimited(ProviderError):
 class ProviderQuotaExhausted(ProviderError):
     code = "provider_quota_exhausted"
     http_status = 503
-    public_message = "The AI provider account has no remaining credit."
+    public_message = "The AI provider account has no remaining credit or has reached its spend limit."
 
 
 class ProviderUnavailable(ProviderError):

@@ -81,3 +81,83 @@ def test_anthropic_error_mapping():
         p, *_ = _provider(exc)
         with pytest.raises(expected):
             asyncio.run(p.complete(system="s", messages=[Message("user", "q")], tools=[], max_tokens=5))
+
+
+# ---- real Anthropic SDK against a mock HTTP transport (no network, no key, no cost) ----
+import anthropic
+
+try:  # newer SDKs are built on httpx2; older ones on httpx
+    import httpx2 as httpx
+except ImportError:  # pragma: no cover
+    import httpx
+
+
+def _sdk_provider(handler, retries=2):
+    client = anthropic.AsyncAnthropic(api_key="test-not-a-real-key", max_retries=retries,
+                                      http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    return AnthropicProvider("test-not-a-real-key", "claude-sonnet-5-5", client=client)
+
+
+def _ok_json():
+    return {"id": "msg_1", "type": "message", "role": "assistant", "model": "m", "stop_reason": "end_turn", "stop_sequence": None,
+            "content": [{"type": "text", "text": "pong"}], "usage": {"input_tokens": 3, "output_tokens": 1}}
+
+
+def _complete(p):
+    return asyncio.run(p.complete(system="s", messages=[Message("user", "q")], tools=[], max_tokens=5))
+
+
+def test_sdk_retries_429_with_retry_after_then_succeeds():
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        if len(calls) < 3:
+            return httpx.Response(429, headers={"retry-after": "0"}, json={"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
+        return httpx.Response(200, json=_ok_json())
+    out = _complete(_sdk_provider(handler))
+    assert out.text == "pong" and len(calls) == 3 and out.usage.input_tokens == 3
+
+
+def test_persistent_429_becomes_rate_limited_after_retries():
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        return httpx.Response(429, headers={"retry-after": "0"}, json={"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
+    with pytest.raises(ProviderRateLimited):
+        _complete(_sdk_provider(handler))
+    assert len(calls) == 3  # 1 try + 2 retries
+
+
+def test_tier_spend_cap_429_is_quota_not_retryable_rate_limit():
+    body = {"type": "error", "error": {"type": "rate_limit_error", "message": "You have reached your API usage limits: your organization has crossed its monthly API usage threshold",
+                                       "details": {"error_code": "enforced_spend_limit_reached"}}}
+    with pytest.raises(ProviderQuotaExhausted):
+        _complete(_sdk_provider(lambda r: httpx.Response(429, json=body), retries=0))
+
+
+def test_user_set_spend_limit_400_is_quota():
+    body = {"type": "error", "error": {"type": "invalid_request_error", "message": "You have reached your specified API usage limits. You will regain access on 2026-12-31 at 00:00 UTC."}}
+    with pytest.raises(ProviderQuotaExhausted):
+        _complete(_sdk_provider(lambda r: httpx.Response(400, json=body), retries=0))
+
+
+def test_other_400_and_401_and_5xx_map_correctly():
+    from app.ai.base import ProviderError
+    bad = {"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens: too large"}}
+    with pytest.raises(ProviderError) as e1:
+        _complete(_sdk_provider(lambda r: httpx.Response(400, json=bad), retries=0))
+    assert not isinstance(e1.value, ProviderQuotaExhausted)
+    unauth = {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}
+    with pytest.raises(ProviderAuthError):
+        _complete(_sdk_provider(lambda r: httpx.Response(401, json=unauth), retries=0))
+    with pytest.raises(ProviderError):
+        _complete(_sdk_provider(lambda r: httpx.Response(500, json={"type": "error", "error": {"type": "api_error", "message": "boom"}}), retries=0))
+
+
+def test_connection_failure_maps_to_unavailable():
+    def handler(req):
+        raise httpx.ConnectError("refused")
+    with pytest.raises(ProviderUnavailable):
+        _complete(_sdk_provider(handler, retries=0))

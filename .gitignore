@@ -233,3 +233,6 @@ frontend/.next/
 frontend/node_modules/
 frontend/tsconfig.tsbuildinfo
 frontend/next-env.d.ts
+
+# Live validation reports are committed deliberately (they contain no secrets); local scratch ones are not
+backend/validation/*.local.json

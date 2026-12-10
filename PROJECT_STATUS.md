@@ -3,6 +3,7 @@
 ## Phase log
 - Phase 1 DONE: repo inspected.
 - Phase 2 DONE: FastAPI backend, provider abstraction + Claude adapter, 9 modes, history, 14 math tools, auth, validation, rate limit.
+- Phase 4 IN PROGRESS: live-Claude validation harness built and rehearsed offline; **waiting for your key + go-ahead**. No API call has been made.
 - Phase 3 DONE: Next.js frontend wired to the real backend, SSE streaming, owner login, server-side proxy. Details below.
 
 ## Verified (executed, 2026-12-10)
@@ -16,6 +17,12 @@
 | GitHub Actions CI on commit db9155f (backend, frontend, e2e jobs) | all 3 green |
 
 E2E covers: login/logout, cookie flags, no secret in client assets, 9 modes from backend, streaming with table/code/LaTeX, math tool trace, error + Retry, Stop (backend discards turn), history reload, rename/delete, path traversal, backend outage, no horizontal overflow on iPhone.
+
+## Phase 4 preparation (2026-12-10, all offline, zero API calls)
+- Error mapping fixed per Anthropic docs: tier spend cap (429 `enforced_spend_limit_reached`, no retry-after) and user-set spend limit (400 "reached your specified API usage limits") now map to a quota error, not a retryable rate limit.
+- Real Anthropic SDK exercised over a mock HTTP transport: 429+retry-after retried then succeeded; persistent 429 -> 3 attempts then rate-limited; 400/401/5xx/connection errors map correctly.
+- `backend/scripts/live_validation.py`: 9 live scenarios, hard USD cap enforced before every call, report excludes key, final scan of repo/git history/built frontend/responses for the key. Guard + rehearsal tests (stand-in provider; proves harness plumbing only): backend now **73/73**.
+- Model prices in the harness are from the public pricing page (checked 2026-12-10): Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50, Opus 5.5 $4/$20 per million tokens.
 
 ## NOT verified / limitations
 - **No live Claude call yet** (no API key). All AI behaviour in tests uses a scripted test double or a fake SDK client; the Anthropic streaming + tool-use path is unproven against the real API.
