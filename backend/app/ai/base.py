@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, AsyncIterator, Literal
 
 
 class ProviderError(Exception):
@@ -93,9 +93,25 @@ class Completion:
     usage: Usage
 
 
+@dataclass
+class StreamEvent:
+    """kind='text' carries a delta; kind='final' carries the full Completion."""
+    kind: Literal["text", "final"]
+    delta: str = ""
+    completion: "Completion | None" = None
+
+
 class Provider(ABC):
     name: str = "base"
     model: str = ""
 
     @abstractmethod
     async def complete(self, *, system: str, messages: list[Message], tools: list[ToolSpec], max_tokens: int, allow_tools: bool = True) -> Completion: ...
+
+    async def stream(self, *, system: str, messages: list[Message], tools: list[ToolSpec], max_tokens: int,
+                     allow_tools: bool = True) -> AsyncIterator[StreamEvent]:
+        """Default: providers without native streaming emit the whole reply as one delta."""
+        comp = await self.complete(system=system, messages=messages, tools=tools, max_tokens=max_tokens, allow_tools=allow_tools)
+        if comp.text:
+            yield StreamEvent("text", delta=comp.text)
+        yield StreamEvent("final", completion=comp)

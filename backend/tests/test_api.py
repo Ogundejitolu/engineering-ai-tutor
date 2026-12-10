@@ -174,3 +174,91 @@ def test_empty_final_answer_is_an_error_not_a_blank_reply(make_client):
     r = c.post(f"/api/v1/conversations/{cid}/messages", json={"content": "hi"}, headers=H)
     assert r.status_code == 502 and r.json()["error"]["code"] == "provider_empty_response"
     assert c.get(f"/api/v1/conversations/{cid}", headers=H).json()["messages"] == []
+
+
+# ---------- streaming + PATCH ----------
+def parse_sse(raw: str):
+    out = []
+    for block in raw.strip().split("\n\n"):
+        ev, data = None, None
+        for line in block.splitlines():
+            if line.startswith("event: "):
+                ev = line[7:]
+            elif line.startswith("data: "):
+                data = json.loads(line[6:])
+        if ev:
+            out.append((ev, data))
+    return out
+
+
+def test_stream_text_and_persistence(make_client):
+    c, _ = make_client([text("Hello **world**")])
+    cid = new_conv(c)
+    r = c.post(f"/api/v1/conversations/{cid}/messages/stream", json={"content": "hi"}, headers=H)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    evs = parse_sse(r.text)
+    kinds = [e[0] for e in evs]
+    assert kinds[0] == "start" and kinds[-1] == "done" and "text" in kinds
+    assert "".join(d["delta"] for k, d in evs if k == "text") == "Hello **world**"
+    saved = c.get(f"/api/v1/conversations/{cid}", headers=H).json()["messages"]
+    assert [m["role"] for m in saved] == ["user", "assistant"] and saved[1]["content"] == "Hello **world**"
+
+
+def test_stream_tool_events_and_error_cleanup(make_client):
+    c, _ = make_client([tool_use("math_determinant", {"matrix": [[2, 0], [0, 3]]}), text("It is 6.")])
+    cid = new_conv(c)
+    evs = parse_sse(c.post(f"/api/v1/conversations/{cid}/messages/stream", json={"content": "det"}, headers=H).text)
+    kinds = [k for k, _ in evs]
+    assert "tool_start" in kinds and "tool" in kinds and kinds[-1] == "done"
+    assert evs[-1][1]["assistant_message"]["tool_trace"][0]["tool"] == "math_determinant"
+
+    c2, _ = make_client([ProviderRateLimited("x")])
+    cid2 = new_conv(c2)
+    evs = parse_sse(c2.post(f"/api/v1/conversations/{cid2}/messages/stream", json={"content": "hi"}, headers=H).text)
+    assert evs[-1][0] == "error" and evs[-1][1]["code"] == "provider_rate_limited"
+    assert c2.get(f"/api/v1/conversations/{cid2}", headers=H).json()["messages"] == []
+
+
+def test_stream_requires_auth_and_validates(make_client):
+    c, _ = make_client()
+    cid = new_conv(c)
+    assert c.post(f"/api/v1/conversations/{cid}/messages/stream", json={"content": "x"}).status_code == 401
+    assert c.post(f"/api/v1/conversations/{cid}/messages/stream", json={"content": ""}, headers=H).status_code == 422
+    assert c.post("/api/v1/conversations/nope/messages/stream", json={"content": "x"}, headers=H).status_code == 404
+
+
+def test_patch_conversation(make_client):
+    c, _ = make_client()
+    cid = new_conv(c)
+    r = c.patch(f"/api/v1/conversations/{cid}", json={"title": "Renamed", "mode": "quick"}, headers=H)
+    assert r.json()["title"] == "Renamed" and r.json()["mode"] == "quick"
+    assert c.patch(f"/api/v1/conversations/{cid}", json={"mode": "bad"}, headers=H).status_code == 422
+    assert c.patch("/api/v1/conversations/nope", json={"title": "x"}, headers=H).status_code == 404
+    assert c.patch(f"/api/v1/conversations/{cid}", json={"title": "x"}).status_code == 401
+
+
+def test_anthropic_native_stream_adapter():
+    import asyncio
+    from types import SimpleNamespace as NS
+    from app.ai.anthropic_provider import AnthropicProvider
+    from app.ai.base import Message
+
+    class FakeStream:
+        text_stream = None
+        async def __aenter__(self):
+            async def gen():
+                for d in ["Hel", "lo"]:
+                    yield d
+            self.text_stream = gen()
+            return self
+        async def __aexit__(self, *a): return False
+        async def get_final_message(self):
+            return NS(content=[NS(type="text", text="Hello")], stop_reason="end_turn", usage=NS(input_tokens=4, output_tokens=2))
+
+    p = AnthropicProvider("k", "m", client=NS(messages=NS(stream=lambda **kw: FakeStream())))
+
+    async def run():
+        return [e async for e in p.stream(system="s", messages=[Message("user", "q")], tools=[], max_tokens=5)]
+    evs = asyncio.run(run())
+    assert [e.delta for e in evs if e.kind == "text"] == ["Hel", "lo"]
+    assert evs[-1].completion.text == "Hello" and evs[-1].completion.usage.output_tokens == 2

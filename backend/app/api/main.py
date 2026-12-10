@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
+import json
 import logging
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..ai.base import Message, Provider, ProviderError, ProviderNotConfigured
 from ..ai.modes import MODES, build_system_prompt
-from ..ai.orchestrator import run_turn, trim_history
+from ..ai.orchestrator import run_turn, run_turn_stream, trim_history
 from ..ai.registry import build_provider
 from ..ai.tools import ToolRegistry
 from ..config import Settings, get_settings
@@ -25,6 +27,11 @@ ModeName = Literal["general", "simple", "lecture", "step_by_step", "exam_prep", 
 class CreateConversation(BaseModel):
     title: str = Field("New conversation", min_length=1, max_length=120)
     mode: ModeName = "general"
+
+
+class UpdateConversation(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=120)
+    mode: ModeName | None = None
 
 
 class SendMessage(BaseModel):
@@ -152,6 +159,58 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
         return {"user_message": user_msg, "assistant_message": reply,
                 "usage": {"input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens},
                 "provider": prov.name, "model": prov.model}
+
+    @app.patch(f"{api}/conversations/{{cid}}", dependencies=[Depends(auth)])
+    async def update_conversation(cid: str, body: UpdateConversation):
+        conv_or_404(cid)
+        store.set_title_mode(cid, title=body.title, mode=body.mode)
+        return store.get(cid)
+
+    def sse(event: str, data: dict) -> str:
+        return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+    @app.post(f"{api}/conversations/{{cid}}/messages/stream")
+    async def send_message_stream(cid: str, body: SendMessage, request: Request, token: str = Depends(auth)):
+        conv = conv_or_404(cid)
+        if not limiter.allow(token[:16] + (request.client.host if request.client else "")):
+            raise HTTPException(429, "Rate limit exceeded. Try again in a minute.")
+        prov = get_provider()  # configuration errors surface as normal HTTP errors before streaming starts
+        mode = body.mode or conv["mode"]
+        prior = [Message(role=m["role"], text=m["content"]) for m in store.messages(cid)]
+        user_msg = store.add_message(cid, "user", body.content, mode)
+        history = trim_history(prior + [Message(role="user", text=body.content)], settings.max_context_tokens)
+
+        async def gen():
+            yield sse("start", {"user_message": user_msg})
+            try:
+                async for ev in run_turn_stream(provider=prov, system=build_system_prompt(mode), history=history, tools=tools,
+                                                max_tokens=settings.max_output_tokens, max_tool_rounds=settings.max_tool_rounds):
+                    if ev["type"] == "done":
+                        result = ev["result"]
+                        if conv["title"] == "New conversation":
+                            store.set_title_mode(cid, title=body.content.strip()[:60])
+                        if mode != conv["mode"]:
+                            store.set_title_mode(cid, mode=mode)
+                        reply = store.add_message(cid, "assistant", result.text, mode, result.tool_trace,
+                                                  result.usage.input_tokens, result.usage.output_tokens)
+                        yield sse("done", {"assistant_message": reply, "provider": prov.name, "model": prov.model,
+                                           "usage": {"input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens}})
+                    else:
+                        yield sse(ev["type"], {k: v for k, v in ev.items() if k != "type"})
+            except asyncio.CancelledError:  # client pressed Stop / disconnected
+                store.delete_message(cid, user_msg["id"])
+                raise
+            except Exception as e:
+                store.delete_message(cid, user_msg["id"])  # retry resends cleanly
+                if isinstance(e, ProviderError):
+                    log.warning("provider error %s: %s", e.code, e)
+                    yield sse("error", {"code": e.code, "message": e.public_message})
+                else:
+                    log.exception("stream failed")
+                    yield sse("error", {"code": "internal_error", "message": "Something went wrong."})
+
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     return app
 

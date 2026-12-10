@@ -225,3 +225,11 @@ __marimo__/
 # Local app data
 data/
 *.db
+
+# Frontend source dir named lib/ must not be ignored by the Python template above
+!frontend/lib/
+!frontend/lib/**
+frontend/.next/
+frontend/node_modules/
+frontend/tsconfig.tsbuildinfo
+frontend/next-env.d.ts

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import (Completion, Message, Provider, ProviderAuthError, ProviderError, ProviderQuotaExhausted,
+from .base import (Completion, Message, StreamEvent, Provider, ProviderAuthError, ProviderError, ProviderQuotaExhausted,
                    ProviderRateLimited, ProviderUnavailable, ToolCall, ToolSpec, Usage)
 
 
@@ -30,7 +30,7 @@ class AnthropicProvider(Provider):
         self.model = model
         self.client = client or anthropic.AsyncAnthropic(api_key=api_key, timeout=60.0, max_retries=2)
 
-    async def complete(self, *, system, messages, tools, max_tokens, allow_tools=True) -> Completion:
+    def _kwargs(self, system, messages, tools, max_tokens, allow_tools) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": self.model, "max_tokens": max_tokens, "system": system,
             "messages": to_anthropic_messages(messages),
@@ -39,22 +39,51 @@ class AnthropicProvider(Provider):
             kwargs["tools"] = [{"name": t.name, "description": t.description, "input_schema": t.input_schema} for t in tools]
             if not allow_tools:
                 kwargs["tool_choice"] = {"type": "none"}
+        return kwargs
+
+    def _map_error(self, e: Exception) -> Exception:
         sdk = self._sdk
-        try:
-            resp = await self.client.messages.create(**kwargs)
-        except sdk.AuthenticationError as e:
-            raise ProviderAuthError(str(e)) from e
-        except sdk.RateLimitError as e:
-            raise ProviderRateLimited(str(e)) from e
-        except sdk.BadRequestError as e:
-            if "credit balance" in str(e).lower():
-                raise ProviderQuotaExhausted(str(e)) from e
-            raise ProviderError(str(e)) from e
-        except (sdk.APIConnectionError, sdk.APITimeoutError) as e:
-            raise ProviderUnavailable(str(e)) from e
-        except sdk.APIStatusError as e:
-            raise ProviderError(str(e)) from e
+        if isinstance(e, sdk.AuthenticationError):
+            return ProviderAuthError(str(e))
+        if isinstance(e, sdk.RateLimitError):
+            return ProviderRateLimited(str(e))
+        if isinstance(e, sdk.BadRequestError):
+            return ProviderQuotaExhausted(str(e)) if "credit balance" in str(e).lower() else ProviderError(str(e))
+        if isinstance(e, (sdk.APIConnectionError, sdk.APITimeoutError)):
+            return ProviderUnavailable(str(e))
+        if isinstance(e, sdk.APIStatusError):
+            return ProviderError(str(e))
+        return e
+
+    @staticmethod
+    def _to_completion(resp) -> Completion:
         text = "".join(b.text for b in resp.content if b.type == "text")
         calls = [ToolCall(id=b.id, name=b.name, arguments=dict(b.input)) for b in resp.content if b.type == "tool_use"]
         return Completion(text=text, tool_calls=calls, stop_reason=resp.stop_reason or "",
                           usage=Usage(resp.usage.input_tokens, resp.usage.output_tokens))
+
+    async def complete(self, *, system, messages, tools, max_tokens, allow_tools=True) -> Completion:
+        kwargs = self._kwargs(system, messages, tools, max_tokens, allow_tools)
+        sdk = self._sdk
+        try:
+            resp = await self.client.messages.create(**kwargs)
+        except Exception as e:
+            mapped = self._map_error(e)
+            if mapped is e:
+                raise
+            raise mapped from e
+        return self._to_completion(resp)
+
+    async def stream(self, *, system, messages, tools, max_tokens, allow_tools=True):
+        kwargs = self._kwargs(system, messages, tools, max_tokens, allow_tools)
+        try:
+            async with self.client.messages.stream(**kwargs) as st:
+                async for delta in st.text_stream:
+                    yield StreamEvent("text", delta=delta)
+                final = await st.get_final_message()
+        except Exception as e:
+            mapped = self._map_error(e)
+            if mapped is e:
+                raise
+            raise mapped from e
+        yield StreamEvent("final", completion=self._to_completion(final))
