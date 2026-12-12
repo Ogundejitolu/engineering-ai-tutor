@@ -11,6 +11,11 @@ class ProviderError(Exception):
     http_status = 502
     public_message = "The AI provider returned an error."
 
+    def __init__(self, detail: str = "", public_message: str | None = None):
+        super().__init__(detail)
+        if public_message:  # user-safe text; never put secrets or raw upstream bodies here
+            self.public_message = public_message
+
 
 class ProviderAuthError(ProviderError):
     code = "provider_auth"
@@ -33,6 +38,12 @@ class ProviderUnavailable(ProviderError):
     code = "provider_unavailable"
     http_status = 503
     public_message = "The AI provider could not be reached."
+
+
+class ProviderModelMissing(ProviderError):
+    code = "provider_model_missing"
+    http_status = 503
+    public_message = "The configured AI model is not installed."
 
 
 class ProviderEmptyResponse(ProviderError):
@@ -94,6 +105,17 @@ class Completion:
 
 
 @dataclass
+class ProviderHealth:
+    """Cheap status for the UI. Must never call a paid API."""
+    status: str  # ready | unreachable | model_missing | not_configured
+    provider: str
+    model: str
+    detail: str = ""
+    installed_models: list[str] = field(default_factory=list)
+    capabilities: dict[str, bool] = field(default_factory=dict)
+
+
+@dataclass
 class StreamEvent:
     """kind='text' carries a delta; kind='final' carries the full Completion."""
     kind: Literal["text", "final"]
@@ -104,6 +126,9 @@ class StreamEvent:
 class Provider(ABC):
     name: str = "base"
     model: str = ""
+
+    async def health(self) -> "ProviderHealth":
+        return ProviderHealth("ready", self.name, self.model)
 
     @abstractmethod
     async def complete(self, *, system: str, messages: list[Message], tools: list[ToolSpec], max_tokens: int, allow_tools: bool = True) -> Completion: ...

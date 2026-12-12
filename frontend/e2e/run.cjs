@@ -97,7 +97,7 @@ async function send(page, text) {
 
   await check("provider error shows message, Retry works, nothing is left in history", async () => {
     await send(page, "please fail now");
-    const alert = page.locator(ALERT).filter({ hasText: "rate limiting" });
+    const alert = page.locator(ALERT).filter({ hasText: "local AI server returned an error" });
     await alert.waitFor();
     assert(await alert.getByRole("button", { name: "Retry" }).isVisible());
     const convs = await backend("/conversations");

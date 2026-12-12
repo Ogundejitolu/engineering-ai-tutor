@@ -1,4 +1,5 @@
 import json
+import pytest
 from app.ai.base import ProviderAuthError, ProviderQuotaExhausted, ProviderRateLimited
 from tests.conftest import H, text, tool_use
 
@@ -128,7 +129,7 @@ def test_missing_provider_config_returns_503(make_client):
     from app.api.main import create_app
     from app.config import Settings
     from app.store.conversations import ConversationStore
-    app = create_app(Settings(app_api_token="t", anthropic_api_key=""), store=ConversationStore(":memory:"))
+    app = create_app(Settings(app_api_token="t", ai_provider="anthropic", anthropic_api_key=""), store=ConversationStore(":memory:"))
     c = TestClient(app, raise_server_exceptions=False)
     h = {"Authorization": "Bearer t"}
     cid = c.post("/api/v1/conversations", json={}, headers=h).json()["id"]
@@ -262,3 +263,73 @@ def test_anthropic_native_stream_adapter():
     evs = asyncio.run(run())
     assert [e.delta for e in evs if e.kind == "text"] == ["Hel", "lo"]
     assert evs[-1].completion.text == "Hello" and evs[-1].completion.usage.output_tokens == 2
+
+
+# ---------- full app over the real OllamaProvider (mock Ollama transport) ----------
+def _ollama_app(handler):
+    import httpx
+    from fastapi.testclient import TestClient
+    from app.ai.ollama_provider import OllamaProvider
+    from app.api.main import create_app
+    from app.config import Settings
+    from app.store.conversations import ConversationStore
+    prov = OllamaProvider("http://ollama.test", "m", client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    return TestClient(create_app(Settings(app_api_token="t"), provider=prov, store=ConversationStore(":memory:")), raise_server_exceptions=False), {"Authorization": "Bearer t"}
+
+
+def test_tool_loop_end_to_end_through_ollama_provider():
+    import httpx
+    turn = {"n": 0}
+
+    def h(req):
+        if req.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["tools"]})
+        body = json.loads(req.content)
+        turn["n"] += 1
+        if turn["n"] == 1:
+            call = {"function": {"name": "math_determinant", "arguments": {"matrix": [[2, 1], [5, 3]]}}}
+            lines = [{"message": {"role": "assistant", "content": "", "tool_calls": [call]}, "done": False}, {"done": True, "prompt_eval_count": 10, "eval_count": 3, "message": {"role": "assistant", "content": ""}}]
+        else:
+            tool_msg = [m for m in body["messages"] if m["role"] == "tool"][0]
+            assert json.loads(tool_msg["content"])["answer"] == 1 and tool_msg["tool_name"] == "math_determinant"
+            lines = [{"message": {"role": "assistant", "content": "The determinant is 1."}, "done": False}, {"done": True, "prompt_eval_count": 20, "eval_count": 6, "message": {"role": "assistant", "content": ""}}]
+        return httpx.Response(200, content=("\n".join(json.dumps(x) for x in lines) + "\n").encode())
+    c, hd = _ollama_app(h)
+    cid = c.post("/api/v1/conversations", json={}, headers=hd).json()["id"]
+    r = c.post(f"/api/v1/conversations/{cid}/messages", json={"content": "det [[2,1],[5,3]]"}, headers=hd).json()
+    assert r["assistant_message"]["content"] == "The determinant is 1." and r["provider"] == "ollama"
+    assert r["assistant_message"]["tool_trace"][0]["tool"] == "math_determinant"
+    assert r["usage"] == {"input_tokens": 30, "output_tokens": 9}
+
+
+def test_provider_status_endpoint_and_ollama_down_message():
+    import httpx
+
+    def ok(req):
+        if req.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "m"}]})
+        return httpx.Response(200, json={"capabilities": ["tools"]})
+    c, hd = _ollama_app(ok)
+    st = c.get("/api/v1/provider", headers=hd).json()
+    assert st["status"] == "ready" and st["provider"] == "ollama" and st["capabilities"]["tools"] is True
+    assert c.get("/api/v1/provider").status_code == 401
+
+    def down(req):
+        raise httpx.ConnectError("refused")
+    c2, hd2 = _ollama_app(down)
+    assert c2.get("/api/v1/provider", headers=hd2).json()["status"] == "unreachable"
+    cid = c2.post("/api/v1/conversations", json={}, headers=hd2).json()["id"]
+    r = c2.post(f"/api/v1/conversations/{cid}/messages", json={"content": "hi"}, headers=hd2)
+    assert r.status_code == 503 and "Start Ollama" in r.json()["error"]["message"]
+    assert c2.get(f"/api/v1/conversations/{cid}", headers=hd2).json()["messages"] == []
+
+
+def test_default_provider_is_ollama_and_anthropic_stays_optional():
+    from app.ai.registry import build_provider
+    from app.ai.base import ProviderNotConfigured
+    from app.config import Settings
+    assert Settings().ai_provider == "ollama"
+    assert build_provider(Settings()).name == "ollama"  # builds with no API key at all
+    with pytest.raises(ProviderNotConfigured):
+        build_provider(Settings(ai_provider="anthropic"))
+    assert build_provider(Settings(ai_provider="anthropic", anthropic_api_key="x")).name == "anthropic"  # constructing makes no network call

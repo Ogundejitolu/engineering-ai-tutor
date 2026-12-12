@@ -11,6 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+import dataclasses
+
 from ..ai.base import Message, Provider, ProviderError, ProviderNotConfigured
 from ..ai.modes import MODES, build_system_prompt
 from ..ai.orchestrator import run_turn, run_turn_stream, trim_history
@@ -107,6 +109,16 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
         return {"status": "ok"}
 
     api = "/api/v1"
+
+    @app.get(f"{api}/provider", dependencies=[Depends(auth)])
+    async def provider_status():
+        """Free, local status check for the UI (never calls a paid API)."""
+        try:
+            prov = get_provider()
+        except ProviderNotConfigured as e:
+            return {"status": "not_configured", "provider": settings.ai_provider, "model": "", "detail": "Set AI_PROVIDER=ollama (default) or configure the optional Anthropic provider.",
+                    "installed_models": [], "capabilities": {}}
+        return dataclasses.asdict(await prov.health())
 
     @app.get(f"{api}/modes", dependencies=[Depends(auth)])
     async def modes():

@@ -4,7 +4,8 @@
 Browser ──(HttpOnly session cookie)──▶ Next.js (UI + /api/backend proxy) ──(server-side bearer token)──▶ FastAPI
                                                                                              │
                                           Provider interface ◀── orchestrator (tool loop, SSE) ┤──▶ math engine tools
-                                          └─ Anthropic Claude adapter                          └──▶ SQLite conversation store
+                                          ├─ OllamaProvider (default, local, free)
+                                          └─ Anthropic adapter (optional)                          └──▶ SQLite conversation store
 ```
 
 | Layer | Choice | Status |
@@ -12,7 +13,7 @@ Browser ──(HttpOnly session cookie)──▶ Next.js (UI + /api/backend prox
 | Frontend | Next.js 15, React 19, TypeScript, Tailwind, react-markdown + KaTeX + highlight.js | built, 22 unit/component tests, 15 browser e2e checks |
 | Auth (interim) | Owner password -> signed HttpOnly SameSite=Strict cookie; Next proxy adds the backend bearer token server-side | built; replaced by Supabase Auth in a later phase |
 | Backend | FastAPI + Pydantic; SSE streaming endpoint; rate limit, CORS, security headers | built, 50 tests |
-| AI | Provider abstraction + Anthropic adapter (sync + native streaming); 9 modes; 14 math tools | built; **not yet exercised against live Claude** |
+| AI | Provider abstraction; **Ollama (default, local)** and optional Anthropic adapters; native streaming + tool calling; 9 modes; 14 math tools | built; Ollama protocol tested against a fake server, **real local model not yet verified** |
 | Storage | SQLite (interim) | Supabase Postgres/pgvector/Storage/RLS planned |
 | Hosting | Vercel + Render + Supabase | not deployed |
 
