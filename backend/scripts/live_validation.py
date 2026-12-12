@@ -112,11 +112,17 @@ def find_secret(secret: str, roots: list[Path], captured: list[str], history: bo
         if secret in c:
             hits.append(f"captured-response:{i}")
     if history and (ROOT / ".git").exists():
-        p = subprocess.Popen(["git", "-C", str(ROOT), "log", "--all", "-p"], stdout=subprocess.PIPE, text=True, errors="ignore")
+        p = subprocess.Popen(["git", "-C", str(ROOT), "log", "--all", "-p"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="ignore")
         assert p.stdout is not None
-        if any(secret in line for line in p.stdout):
-            hits.append("git-history")
-        p.wait()
+        try:
+            for line in p.stdout:
+                if secret in line:
+                    hits.append("git-history")
+                    break
+        finally:
+            p.kill()  # never wait on a process that may be blocked writing to a pipe we stopped reading
+            p.stdout.close()
+            p.wait()
     return hits
 
 

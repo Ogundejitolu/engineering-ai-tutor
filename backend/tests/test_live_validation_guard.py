@@ -68,7 +68,7 @@ def test_missing_key_stops_before_any_call(monkeypatch, capsys):
 
 
 def test_secret_scanner_finds_planted_key_everywhere_and_reports_clean(tmp_path, monkeypatch):
-    key = "sk-ant-api03-PLANTED-TEST-VALUE-1234567890"
+    key = "sk-ant-api03-" + "PLANTED-TEST-VALUE-1234567890"
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
@@ -84,3 +84,19 @@ def test_secret_scanner_finds_planted_key_everywhere_and_reports_clean(tmp_path,
     hits = lv.find_secret(key, [repo], [f"leaky {key}"])
     assert "git-history" in hits and "captured-response:0" in hits
     assert all(key not in h for h in hits)  # the report never contains the secret itself
+
+
+@pytest.mark.timeout(30)
+def test_history_scan_does_not_deadlock_on_large_output_with_early_hit(tmp_path, monkeypatch):
+    """Regression: stopping the read early while git is still writing (>64KB) used to hang forever."""
+    key = "sk-ant-api03-" + "EARLY-HIT-TEST-VALUE"
+    repo = tmp_path / "r"
+    repo.mkdir()
+    g = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True, capture_output=True)
+    g("init", "-q")
+    (repo / "big.txt").write_text("filler line\n" * 60000)  # ~700KB in an OLD commit, printed after the new one
+    g("add", "-A"); g("commit", "-qm", "big")
+    (repo / "k.txt").write_text(key)
+    g("add", "-A"); g("commit", "-qm", "leak")
+    monkeypatch.setattr(lv, "ROOT", repo)
+    assert lv.find_secret(key, [], [], history=True) == ["git-history"]

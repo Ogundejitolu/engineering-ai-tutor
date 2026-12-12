@@ -21,7 +21,8 @@ E2E covers: login/logout, cookie flags, no secret in client assets, 9 modes from
 ## Phase 4 preparation (2026-12-10, all offline, zero API calls)
 - Error mapping fixed per Anthropic docs: tier spend cap (429 `enforced_spend_limit_reached`, no retry-after) and user-set spend limit (400 "reached your specified API usage limits") now map to a quota error, not a retryable rate limit.
 - Real Anthropic SDK exercised over a mock HTTP transport: 429+retry-after retried then succeeded; persistent 429 -> 3 attempts then rate-limited; 400/401/5xx/connection errors map correctly.
-- `backend/scripts/live_validation.py`: 9 live scenarios, hard USD cap enforced before every call, report excludes key, final scan of repo/git history/built frontend/responses for the key. Guard + rehearsal tests (stand-in provider; proves harness plumbing only): backend now **73/73**.
+- `backend/scripts/live_validation.py`: 9 live scenarios, hard USD cap enforced before every call, report excludes key, final scan of repo/git history/built frontend/responses for the key. Guard + rehearsal tests (stand-in provider; proves harness plumbing only): backend now **74/74** (verified in a fresh clone).
+- Bug found by CI and fixed: the harness's git-history secret scan could deadlock (stopped reading while git was still writing). Regression test added; `pytest-timeout` (60s/test) and CI job timeouts added so any hang fails fast.
 - Model prices in the harness are from the public pricing page (checked 2026-12-10): Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50, Opus 5.5 $4/$20 per million tokens.
 
 ## NOT verified / limitations
